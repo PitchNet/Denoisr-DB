@@ -127,7 +127,7 @@ CREATE TABLE people (
   location TEXT,
   experience INT,
   salary INT,
-  intro TEXT
+  intro TEXT,
 );
 
 CREATE TABLE people_highlights (
@@ -189,7 +189,28 @@ ALTER TABLE ONLY people
 ALTER TABLE ONLY people
   ADD COLUMN IF NOT EXISTS workpreference TEXT;
 
+ALTER TABLE people ADD COLUMN IF NOT EXISTS photo TEXT;  
 
+ALTER TABLE people ADD COLUMN IF NOT EXISTS companyId UUID;  
+
+
+
+CREATE TABLE people_work_experience (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  person_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  company TEXT,
+  role TEXT,
+  duration TEXT,
+  description TEXT
+);
+
+CREATE TABLE people_projects (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  person_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  name TEXT,
+  url TEXT,
+  description TEXT
+);
 
 
 CREATE TABLE user_people_actions (
