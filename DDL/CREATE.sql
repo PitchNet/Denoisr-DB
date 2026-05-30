@@ -91,6 +91,7 @@ ALTER TABLE job_tags ADD PRIMARY KEY (id);
 ALTER TABLE job_sections ADD PRIMARY KEY (id);
 ALTER TABLE job_section_items ADD PRIMARY KEY (id);
 ALTER TABLE user_job_actions ADD PRIMARY KEY (id);
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS company_id UUID;
 
 ALTER TABLE job_highlights
 ADD CONSTRAINT job_highlights_job_id_fkey
@@ -252,3 +253,22 @@ CREATE INDEX idx_messages_conversation_id ON messages(conversation_id);
 CREATE INDEX idx_messages_created_at ON messages(created_at);
 
 alter publication supabase_realtime add table messages;
+-- TRUNCATE TABLE messages, conversation_participants, conversations CASCADE;
+
+
+----------------------------- COMPANY DETAILS --------------------------------------
+CREATE TABLE companies (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  name TEXT,
+  photo TEXT,
+  website TEXT,
+  size TEXT,
+  address TEXT,
+  description TEXT,
+  phone TEXT,
+  year_founded TEXT,
+  tags JSONB DEFAULT '[]'::jsonb,
+  commitments TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
