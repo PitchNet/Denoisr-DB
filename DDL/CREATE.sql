@@ -92,6 +92,9 @@ ALTER TABLE job_sections ADD PRIMARY KEY (id);
 ALTER TABLE job_section_items ADD PRIMARY KEY (id);
 ALTER TABLE user_job_actions ADD PRIMARY KEY (id);
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS company_id UUID;
+ALTER TABLE user_job_actions ADD COLUMN status text DEFAULT 'new'
+
+ALTER TABLE jobs ADD CONSTRAINT fk_jobs_company FOREIGN KEY (company_id) REFERENCES companies(id);
 
 ALTER TABLE job_highlights
 ADD CONSTRAINT job_highlights_job_id_fkey
@@ -194,6 +197,13 @@ ALTER TABLE people ADD COLUMN IF NOT EXISTS photo TEXT;
 
 ALTER TABLE people ADD COLUMN IF NOT EXISTS companyId UUID;  
 
+ ALTER TABLE people                                                                                                     
+   ADD COLUMN IF NOT EXISTS notify_connections  BOOLEAN NOT NULL DEFAULT TRUE,                                          
+   ADD COLUMN IF NOT EXISTS notify_messages     BOOLEAN NOT NULL DEFAULT TRUE,                                          
+   ADD COLUMN IF NOT EXISTS notify_job_updates  BOOLEAN NOT NULL DEFAULT TRUE,                                          
+   ADD COLUMN IF NOT EXISTS profile_visible     BOOLEAN NOT NULL DEFAULT TRUE,                                          
+   ADD COLUMN IF NOT EXISTS allow_messages_from TEXT    NOT NULL DEFAULT 'all'                                          
+     CHECK (allow_messages_from IN ('all', 'connections', 'none'));
 
 
 CREATE TABLE people_work_experience (
@@ -272,3 +282,123 @@ CREATE TABLE companies (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+----------------------------- PUSH NOTIFICATIONS --------------------------------------
+CREATE TABLE push_subscriptions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL,
+  p256dh_key TEXT NOT NULL,
+  auth_key TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(user_id, endpoint)
+);
+----------------------------- PERSISTENT NOTIFICATIONS --------------------------------------
+CREATE TABLE notifications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,          -- 'message' | 'connection' | 'job_status' | 'profile_view'
+  title TEXT NOT NULL,
+  body TEXT,
+  data JSONB,                  -- { conversationId, peopleId, jobId, … }
+  read BOOLEAN DEFAULT false,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX idx_notifications_user_unread ON notifications(user_id, read, created_at DESC);
+----------------------------- PAGINATION --------------------------------------
+
+ALTER TABLE jobs
+  ADD COLUMN created_at TIMESTAMPTZ DEFAULT now();
+
+ALTER TABLE people
+  ADD COLUMN created_at TIMESTAMPTZ DEFAULT now();
+
+-- Backfill any existing rows that somehow have null (DEFAULT only applies to new rows)
+UPDATE jobs SET created_at = now() WHERE created_at IS NULL;
+UPDATE people SET created_at = now() WHERE created_at IS NULL;
+
+-- Index for cursor ordering
+CREATE INDEX idx_jobs_created_at ON jobs (created_at DESC);
+CREATE INDEX idx_people_created_at ON people (created_at DESC);
+
+
+--- Archive / mute conversations
+  ALTER TABLE conversation_participants
+    ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS muted    BOOLEAN NOT NULL DEFAULT FALSE;
+
+
+-- Block & report support for profiles
+CREATE TABLE IF NOT EXISTS blocked_users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  blocker_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  blocked_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(blocker_id, blocked_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_reports (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reporter_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  reported_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL,
+  details TEXT,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- Read receipts: track when each participant last read a conversation
+ALTER TABLE conversation_participants ADD COLUMN IF NOT EXISTS last_read_at TIMESTAMPTZ;
+
+-- Emoji reactions on individual messages
+CREATE TABLE IF NOT EXISTS message_reactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  emoji TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(message_id, user_id, emoji)
+);
+
+
+-- Read receipts and reactions update silently (no error) when their tables
+-- aren't in the supabase_realtime publication, so getMessages looks correct
+-- on load but the "Seen" indicator and live reaction chips never appear
+-- without a manual refresh. Add both tables to the publication.
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND tablename = 'conversation_participants'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE conversation_participants;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND tablename = 'message_reactions'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE message_reactions;
+  END IF;
+END $$;
+
+ALTER TABLE conversation_participants REPLICA IDENTITY FULL;
+ALTER TABLE message_reactions REPLICA IDENTITY FULL;
+
+
+-- Run this once in the Supabase SQL editor (no migration tooling exists in this repo yet).
+create table linkedin_import_jobs (
+  id              uuid primary key default gen_random_uuid(),
+  linkedin_url    text not null,
+  status          text not null default 'scraped'
+                  check (status in ('scraped', 'structured', 'failed')),
+  raw_data        jsonb not null,
+  profile_picture text,
+  result          jsonb,
+  error           text,
+  attempt_count   int not null default 0,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+
+create index linkedin_import_jobs_created_at_idx on linkedin_import_jobs (created_at);
